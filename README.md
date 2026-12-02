@@ -2,14 +2,17 @@
 
 ![Docker](https://img.shields.io/badge/docker-compose-blue)
 ![Python](https://img.shields.io/badge/python-3.10+-yellow)
-![LLM](https://img.shields.io/badge/LLM-Bonsai_8B_local-8A2BE2)
+![LLM](https://img.shields.io/badge/LLM-configurable-Bonsai%20local%20o%20nube-8A2BE2)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
 Valida, **repara y deduplica** las referencias de un archivo `.bib` contra
 [doi2bib.org](https://www.doi2bib.org) y el registro oficial de Crossref,
-con un **LLM local** (Bonsai 8B) que adjudica los casos sin coincidencia
-exacta. Todo corre en Docker, en tu máquina: **nada se inventa y nada sale
-de tu red** salvo las consultas bibliográficas.
+con un **LLM configurable** que adjudica los casos sin coincidencia exacta:
+el Bonsai 8B **local** por defecto, o un proveedor en la **nube** elegido en
+Ajustes (GLM de Z.ai —plan coding—, DeepSeek, OpenAI, OpenRouter…). Todo
+corre en Docker, en tu máquina: **nada se inventa**. Con el LLM local nada
+sale de tu red salvo las consultas bibliográficas; con uno de nube, el
+proveedor recibe títulos, autores y DOIs de los casos dudosos.
 
 ![Pantalla de resultados](docs/img/02-resultados.png)
 
@@ -22,10 +25,10 @@ de tu red** salvo las consultas bibliográficas.
 2. **Compara** título, autores, año, journal, volumen y páginas con un
    comparador tolerante (acentos LaTeX, subtítulos, año print-vs-online,
    sufijos Jr/III, guiones unicode).
-3. **Bonsai (LLM local) adjudica** lo que no coincide exacto pero está
-   cerca: mismo trabajo con cambios menores → se acepta y se repara.
-   Nunca genera datos: todo DOI aceptado resolvió antes en una fuente de
-   autoridad.
+3. **El LLM adjudica** (Bonsai local u otro proveedor configurado en
+   Ajustes) lo que no coincide exacto pero está cerca: mismo trabajo con
+   cambios menores → se acepta y se repara. Nunca genera datos: todo DOI
+   aceptado resolvió antes en una fuente de autoridad.
 4. **Repara** el año, journal, volumen, páginas, autores, DOI **y la
    clave** en `corregido.bib` usando doi2bib/Crossref como autoridad
    ("si hay dudas, manda doi.org"). La entrada reparada adopta la clave
@@ -79,6 +82,21 @@ primer arranque se descarga el modelo desde HuggingFace una única vez
 - Web: <http://localhost:8090> · Bonsai interno (debug): <http://localhost:4688>
 - Puerto ocupado: `WEB_PORT=9090 docker compose up -d --build`
 
+### ¿LLM en la nube u otro servidor? Solo la web
+
+Con un proveedor OpenAI-compatible **externo** (GLM de Z.ai, DeepSeek,
+OpenAI, o un Ollama/Bonsai del host) no necesitas bajar el modelo de 2 GB.
+Copia `.env.example` a `.env`, define `BONSAI_BASE_URL`, `BONSAI_MODEL` y
+`LLM_API_KEY`, y levanta solo la web:
+
+```bash
+docker compose up -d --build web
+```
+
+El LLM también se cambia **en caliente desde la web** (Ajustes → Modelo
+LLM), con catálogo de modelos y prueba de conexión: ver
+[`docs/LLM-CONFIGURABLE.md`](docs/LLM-CONFIGURABLE.md).
+
 ### ¿HuggingFace bloqueado en tu red?
 
 ```bash
@@ -91,9 +109,9 @@ docker cp Ternary-Bonsai-8B-PQ2_0.gguf validacion-doi2bib-bonsai-1:/models/
 docker compose restart bonsai
 ```
 
-Sin Bonsai el sistema funciona igual (los veredictos LLM quedan vacíos y
-la validación sigue siendo determinista): el servicio puede caerse sin
-afectar los resultados.
+Sin LLM el sistema funciona igual (los veredictos quedan vacíos y
+la validación sigue siendo determinista): el servicio `bonsai` puede
+caerse o quedarse detenido sin afectar los resultados.
 
 <details>
 <summary><b>Variante: Bonsai externo (sin LLM en el stack)</b></summary>
@@ -117,14 +135,14 @@ Al terminar:
 - **Tabla con estados** filtrable por chip (abajo), con el detalle de cada
   verificación.
 - **`informe .md`**: informe descargable con todas las decisiones, los DOI
-  propuestos, lo aceptado por Bonsai y los duplicados eliminados.
+  propuestos, lo aceptado por el LLM y los duplicados eliminados.
 - **`corregido.bib`**: la propuesta reparada y deduplicada; tu original no
   se toca.
 
 ![Formulario de carga con nombre de proyecto](docs/img/01-subir.png)
 ![Lotes con paginador y eliminación](docs/img/05-lotes.png)
 ![Deduplicación por DOI](docs/img/03-duplicados.png)
-![Detalle con veredicto de Bonsai](docs/img/04-referencia.png)
+![Detalle con veredicto del LLM](docs/img/04-referencia.png)
 
 También hay un modo CLI (sin UI):
 
@@ -132,6 +150,21 @@ También hay un modo CLI (sin UI):
 docker compose exec web python manage.py validar --bib /app/sample/muestra.bib
 docker compose exec web python manage.py validar --lote 1 --reprocesar
 ```
+
+## Modelo LLM (Ajustes)
+
+En **Ajustes** se elige qué LLM adjudica los casos dudosos, sin reiniciar:
+un **proveedor** (Z.ai GLM plan coding, DeepSeek, OpenAI, OpenRouter, el
+Bonsai del stack, Bonsai externo, Ollama, LM Studio, vLLM o una URL a
+mano), su **clave API**, el **modelo** (con catálogo) y un interruptor de
+activado. «Probar conexión» hace una llamada real antes de guardar y
+«Restablecer al .env» deshace lo guardado.
+
+![Ajustes del Modelo LLM con GLM configurado](docs/img/06-ajustes-llm.png)
+
+La clave nunca vuelve del servidor ni se loguea; con el LLM apagado o
+caído la validación sigue en modo determinista. Detalle, presets y CLI en
+[`docs/LLM-CONFIGURABLE.md`](docs/LLM-CONFIGURABLE.md).
 
 ## ¿Cómo funciona?
 
@@ -145,20 +178,21 @@ docker compose exec web python manage.py validar --lote 1 --reprocesar
                     │       Google/DDG/Bing + Crossref         │
                     │  4. comparador determinista (bib.py)     │
                     │       exacto ────────────► acepta        │
-                    │       cercano ─► Bonsai adjudica         │
+                    │       cercano ─► LLM adjudica            │
                     │  5. dedupe por DOI + informe + corregido │
                     └───────────────┬──────────────────────────┘
-                                    │ red interna de compose
-                             ┌──────▼──────┐
-                             │ bonsai      │  fork PrismML de
-                             │ llama.cpp   │  llama.cpp (GGUF
-                             │ CPU, 8B     │  ternario, 2 GB)
-                             └─────────────┘
+                                    │ API OpenAI-compatible
+                             ┌──────▼──────┐   ┌──────────────────┐
+                             │ bonsai      │   │ nube (opcional)  │
+                             │ fork PrismML│◄─►│ GLM · DeepSeek…  │
+                             │ llama.cpp   │   │ con clave API    │
+                             │ CPU, 8B     │   │ (Ajustes)        │
+                             └─────────────┘   └──────────────────┘
 ```
 
 - **La puerta de aceptación es determinista**: título ≥0.90 + autores
   coincidentes + año igual (±1 cuenta como edición online vs impresa).
-- **Bonsai solo clasifica** los casos "cercanos" (título ≥0.60 con
+- **El LLM solo clasifica** los casos "cercanos" (título ≥0.60 con
   palabras compartidas, autores compatibles, año ±1) usando evidencia
   pre-calculada (apellidos en común, diferencia de años, solapamiento de
   palabras). Su veredicto acepta o rechaza; **jamás crea un DOI**.
@@ -174,6 +208,7 @@ docker compose exec web python manage.py validar --lote 1 --reprocesar
 |---|---|
 | [`docs/RUNBOOK-VALIDACION.md`](docs/RUNBOOK-VALIDACION.md) | Operación: garantías y límites, flujos de decisión, reintentos, eliminación, cómo auditar los reportes, riesgos residuales R1-R9 y plan de mejora (F2/F3/F4 ya implementadas) |
 | [`docs/ARQUITECTURA.md`](docs/ARQUITECTURA.md) | Arquitectura técnica: contenedores, módulos, modelo de datos, umbrales y configuración |
+| [`docs/LLM-CONFIGURABLE.md`](docs/LLM-CONFIGURABLE.md) | Modelo LLM configurable en caliente: Ajustes, proveedores, clave API, GLM (plan coding), CLI `manage.py llm`, privacidad y riesgos |
 | [`docs/REGLAS-NEGOCIO.md`](docs/REGLAS-NEGOCIO.md) | Las 18 reglas vigentes con su motivación exacta y dónde están implementadas |
 | [`docs/RUNBOOK-RETROACTIVO.md`](docs/RUNBOOK-RETROACTIVO.md) | Runbook retroactivo: cómo se construyó la aplicación por fases (desarrollo no tradicional guiado por incidentes reales), con lecciones y cómo replicarlo en otro dominio |
 - **Manda el nombre, y lo no verificable se elimina**: si el título no
@@ -205,8 +240,10 @@ docker compose exec web python manage.py validar --lote 1 --reprocesar
 | Variable | Default | Descripción |
 |---|---|---|
 | `WEB_PORT` | `8090` | Puerto del host para la web |
-| `BONSAI_BASE_URL` | `http://bonsai:8080/v1` | Endpoint del LLM (interno) |
-| `BONSAI_MODEL` | `ternary-bonsai-8b` | Alias del modelo servido |
+| `BONSAI_BASE_URL` | `http://bonsai:8080/v1` | Endpoint del LLM (nombre histórico: sirve cualquier API OpenAI-compatible) |
+| `BONSAI_MODEL` | `ternary-bonsai-8b` | Modelo con que arranca |
+| `LLM_API_KEY` | *(vacía)* | Clave del proveedor en la nube; vacía = sin auth (local) |
+| `BONSAI_ENABLED` | `true` | `false` = modo determinista puro, sin LLM |
 | `BONSAI_GGUF` / `BONSAI_HF_REPO` | ver `.env.example` | Modelo y repo de HuggingFace |
 | `BONSAI_MODELS_BIND` | *(volumen)* | Carpeta local con el GGUF si HF está bloqueado |
 | `BONSAI_HOST_PORT` | `4688` | Puerto del host para debug del Bonsai |
@@ -222,6 +259,17 @@ docker compose exec web python manage.py validar --lote 1 --reprocesar
 - **El modelo tarda en estar listo**: el contenedor `bonsai` queda
   `health: starting` mientras carga el GGUF a RAM (1-2 min en CPU). La web
   funciona desde ya con validación determinista.
+- **El LLM de nube no responde**: Ajustes → «Probar conexión» da la causa
+  (`HTTP 401` clave, `HTTP 400` modelo, `HTTP 429` cuota o concurrencia del
+  plan, `ConnectionError` red). En consola:
+  `docker compose exec web python manage.py llm --probar`.
+- **Un lote aparece como «Interrumpido»**: el servidor se reinició con el
+  lote en curso (una actualización con rebuild, `coordinador.py`, una caída
+  de Docker). Lo ya verificado se conserva: abre el lote y pulsa **▶
+  Reanudar lote interrumpido** (o `docker compose exec web python manage.py
+  validar --lote <id> --reprocesar`); termina lo pendiente y genera el
+  informe y `corregido.bib`. La corrida vive dentro del proceso de la web:
+  antes de actualizarla o reiniciarla, espera a que no haya lotes en curso.
 - **Muchos RATE_LIMIT**: baja `DOI2BIB_TABS` o sube `DOI2BIB_MIN_INTERVALO`;
   luego pulsa *Reprocesar* (reintenta solo lo pendiente, reutilizando los
   candidatos ya hallados).
@@ -237,8 +285,9 @@ Este proyecto está pensado para **uso local** (Docker en tu máquina). La
 configuracion por defecto incluye `DEBUG=1` y `ALLOWED_HOSTS=["*"]` por
 comodidad: **no lo expongas a internet** sin endurecerlo
 (`DJANGO_DEBUG=0`, un `DJANGO_SECRET_KEY` propio y un reverse proxy con
-auth). No hay telemetría, cuentas ni claves de API: `.env.example` solo
-trae configuración de arranque.
+auth). No hay telemetría ni cuentas. Si usas un proveedor de nube, su
+clave vive solo en tu `.env` —o en `data/llm_settings.json` si la guardas
+desde Ajustes—: ninguno de los dos se versiona y la web jamás la devuelve.
 
 ## Licencia
 

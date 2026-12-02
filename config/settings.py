@@ -84,11 +84,25 @@ DATA_UPLOAD_MAX_MEMORY_SIZE = 20 * 1024 * 1024
 FILE_UPLOAD_MAX_MEMORY_SIZE = 20 * 1024 * 1024
 
 # ---------------------------------------------------------------- config pipe
+# LLM (nombres históricos BONSAI_*: el primer modelo fue el Bonsai local).
+# Valores de arranque del .env; Ajustes puede cambiarlos en caliente
+# (services/llm.py guarda el override en LLM_SETTINGS_FILE).
 BONSAI_BASE_URL = os.environ.get("BONSAI_BASE_URL", "http://host.docker.internal:4687/v1")
 BONSAI_MODEL = os.environ.get("BONSAI_MODEL", "ternary-bonsai-8b")
+# Clave del proveedor (nubes: Z.ai GLM, DeepSeek, OpenAI…). Vacía = sin auth
+# (Bonsai/Ollama/llama-server locales).
+BONSAI_API_KEY = (os.environ.get("BONSAI_API_KEY")
+                  or os.environ.get("LLM_API_KEY") or "").strip()
+# False = modo determinista puro: ni se sondea ni se llama al LLM.
+BONSAI_ENABLED = os.environ.get("BONSAI_ENABLED", "1").strip().lower() not in (
+    "0", "false", "no", "off")
+# Override de Ajustes: dentro del volumen `datos` (persiste, no lo sirve la web).
+LLM_SETTINGS_FILE = os.environ.get(
+    "LLM_SETTINGS_FILE", str(BASE_DIR / "data" / "llm_settings.json"))
+# Timeout por llamada y llamadas simultáneas máximas al LLM: son operativos
+# (no se tocan desde Ajustes). Sin tope, un lote grande (50+ refs en fase B)
+# satura el host y el propio engine de Docker (bug real 2026-10-05).
 BONSAI_TIMEOUT = int(os.environ.get("BONSAI_TIMEOUT", "180"))
-# Llamadas concurrentes máximas al LLM: sin límite, un lote grande (50+ refs
-# en fase B) satura el host y el propio engine de Docker (bug real 2026-10-05).
 BONSAI_CONCURRENCIA = int(os.environ.get("BONSAI_CONCURRENCIA", "4"))
 
 # F2-4: claves protegidas — jamás se marcan ELIMINAR aunque no sean

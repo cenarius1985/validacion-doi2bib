@@ -11,9 +11,10 @@ class SubirBibForm(forms.Form):
     archivo = forms.FileField(label="Archivo .bib")
     tabs = forms.IntegerField(label="Pestañas doi2bib en paralelo",
                               min_value=1, max_value=20, initial=10)
-    usar_bonsai = forms.BooleanField(label="Usar Bonsai (LLM local) para casos "
-                                           "dudosos y ranking", required=False,
-                                     initial=True)
+    # Nombre histórico del campo: el LLM ya no es solo el Bonsai local.
+    usar_bonsai = forms.BooleanField(label="Usar LLM para casos dudosos y "
+                                           "ranking (proveedor de Ajustes)",
+                                     required=False, initial=True)
     buscar_por_nombre = forms.BooleanField(
         label="Buscar por nombre (Google/Crossref) las entradas sin DOI o rotas",
         required=False, initial=True)

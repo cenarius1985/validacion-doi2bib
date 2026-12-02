@@ -10,12 +10,16 @@ original nunca se modifica: `corregido.bib` es una propuesta descargable.
 Anti-invención: ningún DOI se acepta sin resolver PRIMERO en doi2bib.org.
 La coincidencia EXACTA (determinista, título sim>=0.90 + año + autores)
 sigue siendo la puerta principal; lo que no entra exacto pero está cerca
-(título>=0.60, año±1, autores compatibles) lo ADJUDICA Bonsai (LLM local),
-que puede aceptarlo como el mismo trabajo pero jamás genera datos. Si Bonsai
-está caído, todo sigue funcionando sin LLM (degradación elegante).
+(título>=0.60, año±1, autores compatibles) lo ADJUDICA el LLM (Bonsai
+local o el proveedor configurado en Ajustes, ver services/llm.py), que
+puede aceptarlo como el mismo trabajo pero jamás genera datos. Si el LLM
+está caído, todo sigue funcionando sin él (degradación elegante).
 """
 import asyncio
+import logging
 import re
+import threading
+import time
 import traceback
 from datetime import datetime
 from pathlib import Path
@@ -26,7 +30,7 @@ from django.db import close_old_connections
 from django.utils import timezone
 from playwright.async_api import async_playwright
 
-from . import bib, bonsai, buscador
+from . import bib, bonsai, buscador, llm
 from .doi2bib import CHROMIUM_ARGS, ClienteDoi2Bib, RateLimitGlobal
 from ..models import Lote, Referencia
 
@@ -109,15 +113,15 @@ async def _procesar_con_doi(ref, cliente, sem, bonsai_on, lote,
                                 ref.detalle += " (sigue MISMATCH)"
                             else:
                                 ref.estado = "WARN"
-                                ref.detalle += (" | Bonsai: mismo trabajo "
+                                ref.detalle += (" | LLM: mismo trabajo "
                                                 "(%s)" % v.get("motivo", ""))
                         else:
                             ref.estado = "WARN"
-                            ref.detalle += (" | Bonsai: mismo trabajo (%s)"
+                            ref.detalle += (" | LLM: mismo trabajo (%s)"
                                             % v.get("motivo", ""))
                     elif v.get("veredicto") == "distinto" and ref.estado != "MISMATCH":
                         ref.estado = "MISMATCH"
-                        ref.detalle += " | Bonsai: trabajos distintos"
+                        ref.detalle += " | LLM: trabajos distintos"
         elif r["estado"] == "rate_limit":
             ref.estado = "RATE_LIMIT"
             ref.detalle = r["detalle"] + " (usar Reprocesar más tarde)"
@@ -244,17 +248,17 @@ async def _procesar_busqueda(ref, context, sem_web, sem_tabs, cliente,
                             v["doble"] = f2 if ok2 else "no-disponible"
                             nota_doble = ("; doble confirmación %s: %s"
                                           % (f2, "ok" if ok2 else "sin fuente"))
-                        # El DOI resolvió (doi2bib/Crossref) y Bonsai adjudicó
+                        # El DOI resolvió (doi2bib/Crossref) y el LLM adjudicó
                         # la equivalencia pese a diferencias menores.
                         aceptado = (c, rr, res, v, bibtex, fuente)
                         if nota_doble:
                             v["motivo"] = (v.get("motivo", "") + nota_doble)
                         break
                     if v:
-                        descartes.append("%s: Bonsai %s" % (c["doi"],
-                                                            v.get("veredicto")))
+                        descartes.append("%s: LLM %s" % (c["doi"],
+                                                         v.get("veredicto")))
                     else:
-                        descartes.append("%s: Bonsai sin respuesta"
+                        descartes.append("%s: LLM sin respuesta"
                                          % c["doi"])
                     continue
                 descartes.append("%s: sim %.2f" % (c["doi"], res["similitud"]))
@@ -279,7 +283,7 @@ async def _procesar_busqueda(ref, context, sem_web, sem_tabs, cliente,
                     origen = "entrada no tenía DOI"
                 if v:
                     ref.veredicto_bonsai = v
-                    ref.detalle = ("DOI verificado vía %s y ACEPTADO POR BONSAI "
+                    ref.detalle = ("DOI verificado vía %s y ACEPTADO POR LLM "
                                    "(título sim %.2f; %s); %s" %
                                    (fuente, res["similitud"],
                                     v.get("motivo", ""), origen))
@@ -406,12 +410,73 @@ async def _reintentar_por_nombre(lote, refs, context, sem_web, sem_tabs,
     return sum(1 for r in pendientes if r.estado == "HALLADO")
 
 
+# ------------------------------------------------------ corrida viva (latido)
+# La corrida vive en un hilo del proceso que la lanzó (la web, o el comando
+# `validar`). Si ese proceso se reinicia con un lote en curso —rebuild del
+# contenedor, coordinador, autoreloader, caída— el hilo muere y el lote
+# quedaría "en_curso" para siempre: sin informe, sin corregido.bib y sin
+# botón de Reprocesar. Cada corrida deja por eso un latido en disco (el mtime
+# de un archivo pequeño) que refresca cada LATIDO_S segundos: "en_curso" sin
+# latido reciente = INTERRUMPIDO, y la web lo ofrece para reanudar.
+
+LATIDO_S = 10                  # cada cuánto se refresca el latido
+LATIDO_TOLERANCIA_S = 90       # más viejo que esto, nadie lo está corriendo
+_ACTIVAS = set()               # ids de lote corriendo en ESTE proceso
+_ACTIVAS_LOCK = threading.Lock()
+_LATIDOS = {}                  # lote_id -> tarea del latido (referencia fuerte)
+log_corrida = logging.getLogger("referencias.pipeline")
+
+
+def ruta_latido(lote_id):
+    return (Path(settings.MEDIA_ROOT) / "reportes" / str(lote_id) / ".en_curso")
+
+
+async def _latido(lote_id):
+    """Refresca el latido mientras vive la corrida (la tarea muere con el
+    bucle de `asyncio.run`)."""
+    ruta = ruta_latido(lote_id)
+    while True:
+        try:
+            ruta.parent.mkdir(parents=True, exist_ok=True)
+            ruta.write_text("%.3f" % time.time())
+        except OSError:
+            pass
+        await asyncio.sleep(LATIDO_S)
+
+
+def _arrancar_latido(lote_id):
+    # asyncio solo guarda referencias débiles a las tareas: sin esta
+    # referencia fuerte el latido podría perderse a mitad de corrida.
+    tarea = asyncio.ensure_future(_latido(lote_id))
+    _LATIDOS[lote_id] = tarea
+    tarea.add_done_callback(lambda _: _LATIDOS.pop(lote_id, None))
+
+
+def corriendo(lote):
+    """True si alguna corrida del lote sigue viva: en este proceso, o en otro
+    (p. ej. el CLI) cuyo latido es reciente."""
+    with _ACTIVAS_LOCK:
+        if lote.pk in _ACTIVAS:
+            return True
+    try:
+        edad = time.time() - ruta_latido(lote.pk).stat().st_mtime
+    except OSError:
+        return False
+    return edad < LATIDO_TOLERANCIA_S
+
+
+def interrumpido(lote):
+    """`en_curso` en la base, pero nadie lo está corriendo."""
+    return lote.estado == "en_curso" and not corriendo(lote)
+
+
 async def _correr(lote_id):
     lote = await _db(Lote.objects.get, pk=lote_id)
     lote.estado = "en_curso"
     lote.iniciado = timezone.now()
     lote.procesadas = 0
     await _db(lote.save, update_fields=["estado", "iniciado", "procesadas"])
+    _arrancar_latido(lote_id)
     refs = await _db(lambda: list(lote.referencias.order_by("orden")))
 
     limiter = RateLimitGlobal(settings.DOI2BIB_MIN_INTERVALO,
@@ -428,10 +493,20 @@ async def _correr(lote_id):
         # se serializa por semáforo global configurable.
         sem_bonsai = asyncio.Semaphore(max(1, settings.BONSAI_CONCURRENCIA))
 
-        bonsai_on = lote.usar_bonsai and await asyncio.to_thread(bonsai.disponible)
-        await _log(lote, "bonsai=%s (modelo %s)" %
-                   ("activo" if bonsai_on else "OFF, degradación elegante",
-                    settings.BONSAI_MODEL))
+        # Qué LLM corre este lote queda en el log (y en las notas del informe):
+        # el proveedor puede cambiarse en Ajustes entre lote y lote.
+        cfg_llm = await asyncio.to_thread(llm.config)
+        if not lote.usar_bonsai:
+            bonsai_on, motivo_llm = False, "OFF (desactivado al subir el .bib)"
+        elif not cfg_llm["enabled"]:
+            bonsai_on, motivo_llm = False, "OFF (apagado en Ajustes o .env)"
+        else:
+            bonsai_on = await asyncio.to_thread(bonsai.disponible)
+            motivo_llm = ("activo" if bonsai_on
+                          else "OFF, no responde; degradación elegante")
+        await _log(lote, "llm=%s (modelo %s vía %s; configuración %s)" % (
+            motivo_llm, cfg_llm["model"], llm.host(cfg_llm["base_url"]),
+            "de Ajustes" if cfg_llm["source"] == "archivo" else "del .env"))
         await _log(lote, "doi2bib: %d pestañas, intervalo global %.1fs" %
                    (lote.tabs, settings.DOI2BIB_MIN_INTERVALO))
         buscador.reiniciar_salud()
@@ -497,6 +572,12 @@ async def _correr(lote_id):
 
 def ejecutar_lote(lote_id):
     """Punto de entrada síncrono (hilo de la vista o comando de gestión)."""
+    with _ACTIVAS_LOCK:
+        if lote_id in _ACTIVAS:  # doble clic, dos pestañas: no se duplica
+            log_corrida.warning("lote %d ya corre en este proceso: se ignora "
+                                "el doble arranque", lote_id)
+            return
+        _ACTIVAS.add(lote_id)
     close_old_connections()
     try:
         asyncio.run(_correr(lote_id))
@@ -508,15 +589,24 @@ def ejecutar_lote(lote_id):
         lote.log = (lote.log + "\n[ERROR] " + traceback.format_exc()[-800:]).lstrip("\n")
         lote.save()
     finally:
+        try:
+            ruta_latido(lote_id).unlink()
+        except OSError:
+            pass
+        _LATIDOS.pop(lote_id, None)
+        with _ACTIVAS_LOCK:
+            _ACTIVAS.discard(lote_id)
         close_old_connections()
 
 
-def preparar_reproceso(lote):
+def preparar_reproceso(lote, nota=None):
     """Resetea lo reintentable para una nueva corrida.
 
     Regla de destino: con DOI y RATE_LIMIT/ERROR/MISMATCH -> PENDIENTE
     (fase A re-verifica con las reglas vigentes); MANUAL con DOI -> BROKEN
-    (re-búsqueda); sin DOI -> SIN_DOI (fase B).
+    (re-búsqueda); sin DOI -> SIN_DOI (fase B). Las PENDIENTE con DOI se
+    quedan como están: la fase A las toma igual (sirve para reanudar un
+    lote interrumpido). `nota`, si se da, queda en el log del lote.
     TODO en un solo bucle: un .update() masivo previo cambiaría los estados
     y el filtro posterior no encontraría las filas (bug corregido 2026-10-05).
     """
@@ -532,8 +622,13 @@ def preparar_reproceso(lote):
             r.estado = "PENDIENTE"
         r.detalle = (r.detalle + " | reintento").lstrip(" |")
         r.save(update_fields=["estado", "detalle"])
+    campos = ["estado"]
+    if nota:
+        lote.log = (lote.log + "\n[%s] %s" % (
+            datetime.now().strftime("%H:%M:%S"), nota)).lstrip("\n")
+        campos.append("log")
     lote.estado = "pendiente"
-    lote.save(update_fields=["estado"])
+    lote.save(update_fields=campos)
 
 
 # ------------------------------------------------------------------ informes
@@ -550,7 +645,7 @@ def generar_informe(lote):
     L = ["# Verificación de DOIs contra doi2bib.org", "",
          "- Fecha: %s" % timezone.localtime().strftime("%Y-%m-%d %H:%M"),
          "- .bib: `%s`" % lote.nombre,
-         "- Modo: %d pestañas doi2bib · Bonsai: %s · Búsqueda por nombre: %s"
+         "- Modo: %d pestañas doi2bib · LLM: %s · Búsqueda por nombre: %s"
          % (lote.tabs,
             "activado" if lote.usar_bonsai else "desactivado",
             "activada" if lote.buscar_por_nombre else "desactivada"),
@@ -568,8 +663,8 @@ def generar_informe(lote):
             L.append("- `%s` → **%s** (%s)" % (r.clave, r.doi_propuesto, r.detalle))
     con_bonsai = [r for r in refs if _aceptada_bonsai(r)]
     if con_bonsai:
-        L += ["", "## Aceptadas con ayuda de Bonsai (sin coincidencia exacta)", "",
-              "El DOI resolvió en doi2bib.org y Bonsai adjudicó que es el mismo",
+        L += ["", "## Aceptadas con ayuda del LLM (sin coincidencia exacta)", "",
+              "El DOI resolvió en doi2bib.org y el LLM adjudicó que es el mismo",
               "trabajo pese a diferencias menores. Reparadas con campos de doi2bib.", ""]
         for r in con_bonsai:
             L.append("- `%s` (%s): %s" % (r.clave, r.estado,
@@ -661,7 +756,7 @@ def generar_informe(lote):
                              and r.veredicto_bonsai.get("doble"))]
         L += ["", "**Calidad del lote (F4-1):** "
               "verificadas plenas %d/%d (%.0f%%) · DOI hallados %d · "
-              "aceptadas por Bonsai %d (con doble confirmación %d) · "
+              "aceptadas por LLM %d (con doble confirmación %d) · "
               "HALLADO<0.90 sin doble confirmación: %d%s"
               % (plenas, utiles, 100.0 * plenas / utiles, n.get("HALLADO", 0),
                  len(bonsai), sum(1 for r in bonsai
@@ -695,7 +790,7 @@ def _bibtex_seguro(v):
 def _reconstruir(ref, titulo_remoto=False, clave=None):
     """Entrada corregida según política: manda doi.org en campos de autoridad,
     se conserva la clave (salvo desambiguación de claves repetidas). El título
-    es el local si coincide >=0.90; en aceptaciones de Bonsai con sim menor,
+    es el local si coincide >=0.90; en aceptaciones del LLM con sim menor,
     manda el título de doi2bib. El TIPO también manda la autoridad cuando
     difiere (entradas mal etiquetadas: @book para un artículo)."""
     m = re.search(r"@(\w+)\s*\{\s*[^,]+,(.*)\Z", ref.doi2bib_bibtex, re.S)
@@ -761,7 +856,7 @@ def generar_corregido(lote):
     el paper):
       - HALLADO: se reescribe además el DOI propuesto.
       - WARN: verificado el mismo trabajo con discrepancias menores.
-      - MISMATCH: solo si la similitud >=0.90 o Bonsai lo adjudicó como el
+      - MISMATCH: solo si la similitud >=0.90 o el LLM lo adjudicó como el
         mismo trabajo (si difiere más, queda para revisión manual).
     Las claves de autoridad sintéticas (crossref/página) no reemplazan:
     ahí se conserva la local. Colisiones tras el reemplazo se resuelven
@@ -812,7 +907,7 @@ def generar_corregido(lote):
             usadas[base] = n
             clave_out = base if n == 1 else "%s%s" % (base, chr(ord("a") + n - 1))
             if reparar:
-                # Aceptación por Bonsai con título no idéntico: doi2bib manda.
+                # Aceptación por LLM con título no idéntico: doi2bib manda.
                 titulo_remoto = ((r.similitud or 0) < bib.SIM_ACEPTA
                                  and r.estado in ("HALLADO", "MISMATCH"))
                 bloque = _reconstruir(r, titulo_remoto=titulo_remoto,

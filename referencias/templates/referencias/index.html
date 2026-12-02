@@ -22,6 +22,11 @@
       no se abre ninguna ventana en tu pantalla. Nada se inventa: todo DOI
       propuesto se verifica en doi2bib antes de aceptarse.
     </p>
+    <p style="color:var(--apagado);font-size:.82rem">
+      LLM: <strong>{{ llm.model }}</strong> en {{ llm.host }}
+      ({% if llm.enabled %}activo{% else %}apagado{% endif %}) ·
+      <a class="enlace" href="{% url 'referencias:ajustes' %}">cambiar en Ajustes</a>
+    </p>
     <button type="submit">Validar referencias</button>
   </form>
 </div>
@@ -40,12 +45,12 @@
       <td>{{ l.pk }}</td>
       <td><a href="{% url 'referencias:lote' l.pk %}"><strong>{{ l.nombre }}</strong></a></td>
       <td>{{ l.archivo.name|cut:"bibs/" }}</td>
-      <td>{{ l.get_estado_display }}</td>
+      <td>{% if l.pk in interrumpidos %}<span class="aviso" title="En curso en la base, pero el servidor se reinició: ábrelo y pulsa Reanudar">Interrumpido</span>{% else %}{{ l.get_estado_display }}{% endif %}</td>
       <td>{{ l.procesadas }}/{{ l.total }}</td>
       <td>{{ l.creado|date:"d-m-Y H:i" }}</td>
       <td>
         <a href="{% url 'referencias:lote' l.pk %}">Ver →</a>
-        {% if l.estado != "en_curso" %}
+        {% if l.estado != "en_curso" or l.pk in interrumpidos %}
         <form method="post" action="{% url 'referencias:eliminar' l.pk %}"
               style="display:inline"
               onsubmit="return confirm('¿Eliminar el lote «{{ l.nombre|escapejs }}» (ID {{ l.pk }}) con sus {{ l.total }} referencias, informe y corregido? Esta acción no se puede deshacer.');">

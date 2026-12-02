@@ -9,7 +9,9 @@
 
 Solo usa la librería estándar. Requiere Docker (Docker Desktop en
 Windows/macOS); Python solo orquesta: construye, espera la web, abre el
-navegador y reporta si el LLM Bonsai ya cargó su modelo.
+navegador y verifica el LLM — al Bonsai del stack lo espera cargado; a un
+proveedor externo (p. ej. Z.ai GLM plan coding) lo prueba con una llamada
+real desde dentro del contenedor.
 """
 import argparse
 import os
@@ -24,6 +26,7 @@ from pathlib import Path
 RAIZ = Path(__file__).resolve().parent
 WEB_POR_DEFECTO = 8090
 BONSAI_DEBUG_POR_DEFECTO = 4688
+LLM_INTERNO_POR_DEFECTO = "http://bonsai:8080/v1"
 
 # Colores ANSI (se activan también en consolas Windows modernas).
 os.system("")
@@ -115,15 +118,27 @@ def servicios_compose(compose):
         return set()
 
 
-def url_bonsai_externa():
-    """Para la variante main-externo: BONSAI_BASE_URL del .env visto desde
-    el host (host.docker.internal == localhost aquí)."""
-    base = leer_env("BONSAI_BASE_URL", "")
-    if "://" in base:
-        rest = base.split("://", 1)[1].rstrip("/")
-        rest = rest.replace("host.docker.internal", "localhost")
-        return "http://%s/v1/models" % rest
-    return None
+def llm_del_stack():
+    """True si el LLM del .env es el servicio `bonsai` de este compose (hay
+    que levantarlo y esperar a que cargue); False si es externo —del host o
+    de una nube con clave— y entonces basta con levantar la web."""
+    base = leer_env("BONSAI_BASE_URL", LLM_INTERNO_POR_DEFECTO)
+    return "://bonsai:" in base
+
+
+def probar_llm_externo(compose):
+    """Prueba real del LLM desde DENTRO del contenedor web (es el único que
+    tiene la clave del proveedor): `manage.py llm --probar`.
+    Devuelve (ok, salida)."""
+    try:
+        r = subprocess.run(
+            compose + ["exec", "-T", "web", "python", "manage.py", "llm",
+                       "--probar"],
+            cwd=RAIZ, capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=240)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, str(exc)
+    return r.returncode == 0, ((r.stdout or "") + (r.stderr or "")).strip()
 
 
 def main():
@@ -167,10 +182,21 @@ def main():
     puerto_bonsai = int(leer_env("BONSAI_HOST_PORT", BONSAI_DEBUG_POR_DEFECTO))
     url_web = "http://localhost:%d/" % puerto_web
 
-    paso(1, 3, "construyendo y levantando el stack (web + LLM Bonsai)...")
-    r = subprocess.run(compose + ["up", "-d", "--build"], cwd=RAIZ)
+    llm_local = llm_del_stack()
+    paso(1, 3, ("construyendo y levantando el stack (web + LLM Bonsai)..."
+                if llm_local else
+                "construyendo y levantando la web (el LLM es externo: no se "
+                "carga el Bonsai local)..."))
+    args_up = ["up", "-d", "--build"] if llm_local else \
+        ["up", "-d", "--build", "web"]
+    r = subprocess.run(compose + args_up, cwd=RAIZ)
     if r.returncode != 0:
         fallar("docker compose falló; revisa el mensaje de arriba.")
+    if not llm_local and "bonsai" in servicios_compose(compose):
+        # Con el LLM externo el Bonsai local sobra (se lleva ~3 GB de RAM):
+        # se detiene, pero el modelo sigue en su volumen por si se vuelve a él.
+        subprocess.run(compose + ["stop", "bonsai"], cwd=RAIZ,
+                       capture_output=True, timeout=120)
 
     paso(2, 3, "esperando la aplicación...")
     if not esperar_url(url_web, 240, "la web"):
@@ -184,7 +210,7 @@ def main():
         except Exception:  # noqa: BLE001
             avisar("no pude abrir el navegador; entra a %s" % url_web)
 
-    if "bonsai" in servicios_compose(compose):
+    if llm_local:
         paso(3, 3, "esperando el LLM Bonsai (solo la 1ª vez descarga ~2 GB)...")
         url_bonsai = "http://localhost:%d/v1/models" % puerto_bonsai
         if esperar_url(url_bonsai, 150, "Bonsai"):
@@ -194,17 +220,21 @@ def main():
             avisar("Bonsai aún está cargando; la app YA funciona (validación "
                    "determinista) y el LLM se activará solo al terminar.")
     else:
-        externa = url_bonsai_externa()
-        paso(3, 3, "variante sin LLM en el stack: sondeando Bonsai externo...")
-        if externa and esperar_url(externa, 15, "Bonsai externo"):
-            bien("Bonsai externo detectado (%s)" % externa)
+        paso(3, 3, "verificando el LLM externo con una llamada real...")
+        ok, salida = probar_llm_externo(compose)
+        if ok:
+            bien("LLM externo verificado: " + salida.splitlines()[-1])
         else:
-            avisar("Bonsai externo no responde; la app funciona igual "
+            avisar("el LLM configurado no respondió; la app funciona igual "
                    "(validación determinista, veredictos LLM vacíos).")
+            for linea in salida.splitlines()[-4:]:
+                print("     " + linea)
 
     print()
     bien("Validador DOI2BIB: %s" % url_web)
     print("     - subir .bib -> progreso en vivo -> informe y corregido.bib")
+    print("     - modelo LLM (GLM, Bonsai, otra nube o local): Ajustes -> "
+          "Probar conexión")
     print("     - para detener todo:  python coordinador.py --detener")
 
 

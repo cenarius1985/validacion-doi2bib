@@ -1,0 +1,206 @@
+{% extends "referencias/base.html" %}
+{% block titulo %}Ajustes · Validador DOI2BIB{% endblock %}
+{% block contenido %}
+<meta name="csrf-token" content="{{ csrf_token }}">
+
+<div class="panel">
+  <h2>🧠 Modelo LLM (adjudicación de casos dudosos)
+      <span class="fuente {% if cfg.source == 'archivo' %}ajustes{% endif %}">
+        {% if cfg.source == 'archivo' %}configurado en Ajustes{% else %}según .env{% endif %}</span></h2>
+  <p style="color:var(--apagado);font-size:.85rem">
+    Cualquier proveedor con API OpenAI-compatible: nube (Z.ai/GLM, DeepSeek,
+    OpenAI, OpenRouter) con su clave, o local (Bonsai, Ollama, vLLM, LM
+    Studio). Se aplica en caliente, sin reiniciar; si el LLM falla o está
+    apagado, la validación sigue en modo determinista.
+  </p>
+  <p class="mono" style="font-size:.85rem">
+    Ahora mismo: <strong>{{ cfg.model }}</strong> en {{ cfg.host }} ·
+    {{ cfg.enabled|yesno:"activo,apagado" }} ·
+    clave: {% if cfg.has_api_key %}sí ({{ cfg.api_key_source }}){% else %}no{% endif %}
+  </p>
+
+  {% if messages %}
+    {% for m in messages %}<p class="{{ m.tags }}">{{ m }}</p>{% endfor %}
+  {% endif %}
+
+  <form method="post" action="{% url 'referencias:llm_guardar' %}">
+    {% csrf_token %}
+    <label for="proveedor">Proveedor (copia su URL y modelo sugerido; luego pulsa Guardar)</label>
+    <select id="proveedor">
+      {% for p in proveedores %}
+      <option value="{{ p.id }}" data-url="{{ p.url }}"
+              data-modelo="{{ p.modelo|default:'' }}"
+              data-clave="{{ p.clave|yesno:'1,0' }}"
+              {% if p.id == cfg.proveedor %}selected{% endif %}>{{ p.etiqueta }}</option>
+      {% endfor %}
+    </select>
+
+    <label for="base_url">URL del servidor — la que ve el contenedor web, no el navegador</label>
+    <input type="text" id="base_url" name="base_url" value="{{ cfg.base_url }}"
+           spellcheck="false" maxlength="512" required
+           placeholder="https://api.z.ai/api/coding/paas/v4" class="mono">
+
+    <label for="clave">Clave API
+      {% if cfg.has_api_key %}<span class="ok">· guardada ({{ cfg.api_key_source }}) ✓</span>{% endif %}
+    </label>
+    <div style="display:flex;gap:8px">
+      <input type="password" id="clave" name="api_key" autocomplete="off" spellcheck="false"
+             maxlength="512"
+             placeholder="{% if cfg.has_api_key %}•••••••• — escribe para reemplazar la guardada{% else %}sk-… (los proveedores de nube la piden){% endif %}">
+      <button type="button" class="secundario" id="ver-clave" title="Mostrar u ocultar">👁</button>
+    </div>
+    <p style="color:var(--apagado);font-size:.78rem;margin:4px 0 0">
+      Vacío = no tocar la guardada. Se guarda en el servidor y nunca vuelve a esta página.</p>
+
+    <label for="modelo">Modelo (elige del catálogo o escríbelo a mano)</label>
+    <div style="display:flex;gap:8px">
+      <input type="text" id="modelo" name="model" list="catalogo" value="{{ cfg.model }}"
+             spellcheck="false" maxlength="128" required placeholder="glm-5.3-flash" class="mono">
+      <button type="button" class="secundario" id="btn-catalogo"
+              style="white-space:nowrap;flex-shrink:0">Ver catálogo</button>
+    </div>
+    <datalist id="catalogo"></datalist>
+
+    <div class="checks">
+      <label><input type="checkbox" id="activo" name="enabled" {% if cfg.enabled %}checked{% endif %}>
+        LLM activo (desmarcado = modo determinista puro, sin llamadas al proveedor)</label>
+    </div>
+
+    <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:14px">
+      <button type="submit">Guardar</button>
+      <button type="button" class="secundario" id="btn-probar">Probar conexión</button>
+    </div>
+  </form>
+
+  {% if cfg.source == 'archivo' or cfg.api_key_source == 'ajustes' %}
+  <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:14px">
+    {% if cfg.api_key_source == 'ajustes' %}
+    <form method="post" action="{% url 'referencias:llm_guardar' %}">{% csrf_token %}
+      <button type="submit" class="secundario" name="quitar_clave" value="1"
+              title="Borra la clave guardada en Ajustes (vuelve a la del .env, si existe)">Quitar clave</button>
+    </form>
+    {% endif %}
+    {% if cfg.source == 'archivo' %}
+    <form method="post" action="{% url 'referencias:llm_restablecer' %}">{% csrf_token %}
+      <button type="submit" class="secundario"
+              title="Vuelve a: {{ cfg.env_default.base_url }} · {{ cfg.env_default.model }}">Restablecer al .env</button>
+    </form>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  <p id="resultado" style="font-size:.9rem" hidden></p>
+</div>
+
+<div class="panel">
+  <h2>Qué hace y qué no hace el LLM</h2>
+  <ul style="color:var(--apagado);font-size:.88rem;line-height:1.6;padding-left:20px">
+    <li><strong style="color:var(--txt)">Solo clasifica</strong> los casos que
+      el comparador determinista no resuelve (¿es el mismo trabajo?) y ordena
+      candidatos. <strong style="color:var(--txt)">Jamás crea datos</strong>:
+      ningún DOI entra a <span class="mono">corregido.bib</span> sin resolver
+      antes en doi2bib.org / Crossref.</li>
+    <li>Con el LLM apagado o caído la validación sigue igual en modo
+      determinista (degradación elegante).</li>
+    <li><strong style="color:var(--txt)">Privacidad</strong>: con un proveedor
+      de nube, lo que se le envía sale de tu máquina — títulos, autores,
+      años y DOIs candidatos de las referencias dudosas. Con Bonsai u Ollama
+      locales nada sale.</li>
+    <li>Timeout por llamada y llamadas simultáneas son operativos:
+      <span class="mono">BONSAI_TIMEOUT</span> y
+      <span class="mono">BONSAI_CONCURRENCIA</span> del <span class="mono">.env</span>.</li>
+    <li>Lo guardado aquí vive en <span class="mono">data/llm_settings.json</span>
+      (volumen <span class="mono">datos</span>): persiste al reconstruir el
+      contenedor. «Restablecer al .env» lo borra.</li>
+    <li>Sin conexión al proveedor: revisa la clave (HTTP 401), el modelo
+      (HTTP 400) o la cuota del plan (HTTP 429) en el mensaje de
+      «Probar conexión».</li>
+  </ul>
+</div>
+
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var csrf = document.querySelector('meta[name="csrf-token"]').content;
+  var sel = $("proveedor"), url = $("base_url"), modelo = $("modelo"),
+      clave = $("clave"), catalogo = $("catalogo"), resultado = $("resultado");
+
+  function proveedorDe(u) {
+    u = u.replace(/\/+$/, "");
+    for (var i = 0; i < sel.options.length; i++) {
+      if (sel.options[i].dataset.url === u) return sel.options[i].value;
+    }
+    return "custom";
+  }
+  // Lo escrito en el formulario (sin guardar). La clave vacía no viaja:
+  // el servidor prueba entonces con la guardada.
+  function entrada(conModelo) {
+    var e = { base_url: url.value.trim() };
+    if (conModelo) e.model = modelo.value.trim();
+    if (clave.value.trim()) e.api_key = clave.value.trim();
+    return e;
+  }
+  function post(ruta, cuerpo) {
+    return fetch(ruta, {
+      method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "X-CSRFToken": csrf },
+      body: JSON.stringify(cuerpo)
+    }).then(function (r) { return r.json(); });
+  }
+  function mostrar(texto, ok) {
+    resultado.hidden = false;
+    resultado.className = ok ? "ok" : "error";
+    resultado.textContent = texto;
+  }
+  function falla(e) { mostrar("✗ " + e.message, false); }
+
+  // Elegir un preset copia su URL y su modelo sugerido, sin guardar: un
+  // proveedor de nube pide la clave antes de aplicarse.
+  sel.addEventListener("change", function () {
+    var o = sel.options[sel.selectedIndex];
+    catalogo.innerHTML = "";
+    if (!o.dataset.url) { resultado.hidden = true; return; }  // Personalizado
+    url.value = o.dataset.url;
+    if (o.dataset.modelo) modelo.value = o.dataset.modelo;
+    if (o.dataset.clave === "1")
+      mostrar(o.textContent.trim() + ": pega tu clave API y pulsa Guardar.", true);
+    else resultado.hidden = true;
+  });
+  url.addEventListener("input", function () {
+    sel.value = proveedorDe(url.value.trim());
+  });
+
+  $("ver-clave").addEventListener("click", function () {
+    clave.type = clave.type === "password" ? "text" : "password";
+  });
+
+  $("btn-probar").addEventListener("click", function () {
+    mostrar("Probando (un chat completion real)…", true);
+    post("{% url 'referencias:llm_verificar' %}", entrada(true))
+      .then(function (d) {
+        if (d.ok)
+          mostrar("✓ Respondió " + d.model + " en " + d.elapsed_ms + " ms" +
+                  (d.respuesta ? " — «" + d.respuesta + "»" : "") +
+                  ". Si cambiaste algo, pulsa Guardar para que rija.", true);
+        else
+          mostrar("✗ " + (d.detail || "sin respuesta") + " (" + d.elapsed_ms + " ms)", false);
+      }).catch(falla);
+  });
+
+  $("btn-catalogo").addEventListener("click", function () {
+    mostrar("Pidiendo el catálogo…", true);
+    post("{% url 'referencias:llm_modelos' %}", entrada(false))
+      .then(function (d) {
+        if (!d.ok) return mostrar("✗ Catálogo: " + d.detail, false);
+        catalogo.innerHTML = "";
+        d.modelos.forEach(function (m) {
+          var o = document.createElement("option");
+          o.value = m;
+          catalogo.appendChild(o);
+        });
+        mostrar("Catálogo: " + d.modelos.length + " modelos. Despliega el campo Modelo para elegir.", true);
+      }).catch(falla);
+  });
+})();
+</script>
+{% endblock %}

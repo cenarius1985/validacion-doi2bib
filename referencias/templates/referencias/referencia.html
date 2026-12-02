@@ -16,7 +16,7 @@
     <dd>{{ ref.titulo }}<br>{{ ref.autor }} · {{ ref.anio }} · {{ ref.journal }}</dd>
     {% if ref.similitud is not None %}<dt>Similitud de título vs doi2bib</dt>
     <dd>{{ ref.similitud }}</dd>{% endif %}
-    {% if ref.veredicto_bonsai %}<dt>Veredicto Bonsai (solo clasifica)</dt>
+    {% if ref.veredicto_bonsai %}<dt>Veredicto LLM (solo clasifica)</dt>
     <dd class="mono">{{ ref.veredicto_bonsai }}</dd>{% endif %}
   </dl>
 </div>

@@ -44,8 +44,19 @@ class Command(BaseCommand):
                               % (lote.pk, lote.total))
         elif options["lote"]:
             lote = Lote.objects.get(pk=options["lote"])
-            if options["reprocesar"] and lote.estado in ("finalizado", "error"):
-                pipeline.preparar_reproceso(lote)
+            if pipeline.corriendo(lote):
+                raise CommandError(
+                    "el lote %d está corriendo en otro proceso (la web, o "
+                    "otro validar): no se duplica" % lote.pk)
+            interrumpido = pipeline.interrumpido(lote)
+            # Un lote interrumpido por un reinicio siempre se reanuda (no
+            # tiene sentido correrlo con lo pendiente sin resetear).
+            if interrumpido or (options["reprocesar"]
+                                and lote.estado in ("finalizado", "error")):
+                pipeline.preparar_reproceso(lote, nota=(
+                    "INTERRUMPIDO: el servidor se reinició con el lote en "
+                    "curso; se reanuda lo pendiente (lo ya verificado no se "
+                    "repite)" if interrumpido else None))
         else:
             raise CommandError("indique --bib o --lote")
 

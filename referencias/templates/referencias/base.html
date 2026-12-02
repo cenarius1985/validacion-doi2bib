@@ -23,6 +23,15 @@
   input[type=file], input[type=number] { width:100%; padding:8px;
     background:#0d1117; color:var(--txt); border:1px solid var(--borde);
     border-radius:6px; }
+  input[type=text], input[type=password], select { width:100%; padding:8px;
+    background:#0d1117; color:var(--txt); border:1px solid var(--borde);
+    border-radius:6px; }
+  .enlace { color:var(--acento); text-decoration:none; }
+  .enlace:hover { text-decoration:underline; }
+  .fuente { float:right; font-size:.78rem; font-weight:600; padding:2px 10px;
+    border-radius:20px; background:#0d1117; border:1px solid var(--borde);
+    color:var(--apagado); } .fuente.ajustes { border-color:var(--acento);
+    color:var(--acento); }
   .checks label { display:flex; gap:8px; align-items:center; margin:8px 0;
                   color:var(--txt); }
   button, .boton { background:var(--acento); color:#08121d; border:0;
@@ -42,7 +51,7 @@
   .barra > div { height:100%; background:var(--acento); width:0;
                  transition:width .6s; }
   .aviso { color:#f0b429; } .error { color:#ff6b6b; }
-  .ok { color:#69db7c; } .chips { display:flex; flex-wrap:wrap; gap:6px;
+  .ok { color:#69db7c; } .success { color:#69db7c; } .chips { display:flex; flex-wrap:wrap; gap:6px;
     margin:8px 0; } .chip { padding:3px 10px; border-radius:20px;
     background:#0d1117; border:1px solid var(--borde); font-size:.8rem;
     color:var(--txt); text-decoration:none; } .chip.activa { border-color:var(--acento);
@@ -65,8 +74,9 @@
   <h1>🔬 Validador DOI2BIB</h1>
   <a href="{% url 'referencias:index' %}">Inicio</a>
   <a href="/admin/">Admin</a>
+  <a href="{% url 'referencias:ajustes' %}">Ajustes</a>
   <span style="margin-left:auto;color:var(--apagado);font-size:.8rem">
-    doi2bib.org · headless · Bonsai local</span>
+    doi2bib.org · headless · LLM configurable</span>
 </header>
 <main>{% block contenido %}{% endblock %}</main>
 </body>

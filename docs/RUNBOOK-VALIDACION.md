@@ -1,14 +1,15 @@
 # Runbook de Validación de Referencias
 
-**Proyecto:** Validador DOI2BIB · **Última actualización:** 2026-10-06
+**Proyecto:** Validador DOI2BIB · **Última actualización:** 2026-12-02
 **Objetivo:** que ninguna referencia falsa (inexistente o mal asignada)
 llegue al `.bib` final, con un proceso trazable, auditable y con política
 explícita de reintentos, eliminación y reportes.
 
 > Docs complementarios: [`ARQUITECTURA.md`](ARQUITECTURA.md) (cómo es por
 > dentro), [`REGLAS-NEGOCIO.md`](REGLAS-NEGOCIO.md) (las 18 reglas con sus
-> umbrales) y [`RUNBOOK-RETROACTIVO.md`](RUNBOOK-RETROACTIVO.md) (cómo se
-> construyó, fase por fase).
+> umbrales), [`RUNBOOK-RETROACTIVO.md`](RUNBOOK-RETROACTIVO.md) (cómo se
+> construyó, fase por fase) y [`LLM-CONFIGURABLE.md`](LLM-CONFIGURABLE.md)
+> (qué LLM adjudica y cómo cambiarlo en caliente).
 
 ---
 
@@ -50,8 +51,8 @@ explícita de reintentos, eliminación y reportes.
 |---|---|---|---|
 | 1. Determinista | aceptación plena | título ≥0.90 + autores ∩ + año igual | títulos casi idénticos de obras distintas (raro) |
 | 2. Tolerancias | mismo trabajo con cambios menores | año ±1 = print/online; subtítulos; sufijos Jr/III; guiones unicode; acentos LaTeX | erratas graves del usuario no se detectan como tales |
-| 3. Solapamiento (guardia) | filtrar lo que NO va a Bonsai | palabras del título: corto ≥0.60 contenido, largo ≥0.55; o ambos ≥0.80 con sim ≥0.45 | — (solo descarta) |
-| 4. Bonsai (LLM 8B) | adjudicar "¿mismo trabajo?" | evidencia pre-calculada + regla: autores compatibles y año ±1 → "mismo" salvo evidencia en contra | puede aceptar un falso (se mitiga con capa 3 y auditoría del informe) |
+| 3. Solapamiento (guardia) | filtrar lo que NO va al LLM | palabras del título: corto ≥0.60 contenido, largo ≥0.55; o ambos ≥0.80 con sim ≥0.45 | — (solo descarta) |
+| 4. LLM (Bonsai local, o el proveedor de Ajustes) | adjudicar "¿mismo trabajo?" | evidencia pre-calculada + regla: autores compatibles y año ±1 → "mismo" salvo evidencia en contra | puede aceptar un falso (se mitiga con capa 3 y auditoría del informe) |
 | 5. Cierre por nombre | última oportunidad | búsqueda fresca; manda el nombre, no el DOI equivocado | búsqueda web bloqueada → menos candidatos |
 | 6. Eliminación | purgar lo inverificable | sin coincidencia tras cierre → ELIMINAR | puede eliminar libros reales sin DOI (el informe lo lista) |
 | 7. Dedupe | identidad única | DOI final (propio o hallado) en minúsculas | preprint y publicado no se fusionan (DOIs distintos) |
@@ -85,14 +86,14 @@ doi.org/<doi> (Playwright, meta citation_*)             │
         ┌───────────────────────────────┼─────────────────────────┐
         ▼                               ▼                         ▼
     todo coincide              coincidencia cercana        contradicción
-       ✅ OK                     (ver 3.2 Bonsai)          ❌ MISMATCH
+       ✅ OK                     (ver 3.2 LLM)              ❌ MISMATCH
                                  ⚠️ WARN si mismo      → FASE B (nombre manda)
    WARN/MISMATCH-aceptado: corregido.bib REPARA campos y CLAVE
    con los valores de la autoridad (la clave cambiada avisa
    que hay que revisar el \cite en el paper).
 ```
 
-### 3.2 Adjudicación con Bonsai (solo clasifica, jamás crea datos)
+### 3.2 Adjudicación con el LLM (solo clasifica, jamás crea datos)
 
 ```
 caso "cercano" (NO entra exacto):
@@ -106,7 +107,8 @@ evidencia PRE-CALCULADA en código (no el LLM):
    apellidos en común · diferencia de años · solapamiento bidireccional
         │
         ▼
-Bonsai (ternary-bonsai-8b, temperatura 0.5, thinking off):
+LLM configurado (Bonsai local por defecto, o GLM/DeepSeek/… desde Ajustes;
+temperatura 0.2, sin razonamiento donde el proveedor lo permite):
    prompt con la evidencia + regla explícita:
    "autores compatibles y año ±1 → 'mismo' salvo evidencia
     clara de otro trabajo en el título"
@@ -116,8 +118,10 @@ Bonsai (ternary-bonsai-8b, temperatura 0.5, thinking off):
         └─ "indeciso" → no cambia nada (prudencia)
 ```
 
-**Nunca se le pide a Bonsai un DOI, un año o un título: solo un
-veredicto entre tres opciones sobre datos ya verificados.**
+**Nunca se le pide al LLM un DOI, un año o un título: solo un
+veredicto entre tres opciones sobre datos ya verificados.** Si está
+apagado o no responde, el caso sigue sin su veredicto (degradación
+elegante, R15). Qué modelo es y cómo cambiarlo: [`LLM-CONFIGURABLE.md`](LLM-CONFIGURABLE.md).
 
 ### 3.3 Fase B — sin DOI / roto / MISMATCH
 
@@ -127,14 +131,14 @@ búsqueda por NOMBRE (entre comillas) + primer autor + "doi"
         │
         ▼
 candidatos (máx. 12, deduplicados)
-   ├─ Bonsai los RANKEA por similitud (si hay >1)
+   ├─ el LLM los RANKEA por similitud (si hay >1)
    ▼
 por cada candidato (hasta 4 por defecto):
    ├── verificación en cascada doi2bib → Crossref
    ├── ¿es el DOI propio de una entrada MISMATCH? → saltar
    │   (verificarlo contra sí mismo no resuelve nada)
    ├── coincide pleno (título ≥0.90 + autores + año) → 🔎 HALLADO
-   ├── cercano → Bonsai adjudica (ver 3.2) → puede ser HALLADO
+   ├── cercano → el LLM adjudica (ver 3.2) → puede ser HALLADO
    └── rate limit → ⏳ pausa global y reintento
 nada verificado → 🖐️ MANUAL
 ```
@@ -146,7 +150,7 @@ toda MANUAL/MISMATCH con DOI:
    │ el DOI apuntaba a otro trabajo: el DOI es el error
    ▼
 búsqueda FRESCA por nombre (no reutiliza candidatos viejos)
-+ hasta 8 candidatos verificados + Bonsai
++ hasta 8 candidatos verificados + el LLM
    ├── DOI real encontrado y verificado → 🔎 HALLADO
    │      corregido conserva lo que trae ESE DOI desde doi2bib
    └── nada verificable
@@ -177,7 +181,7 @@ Corre al crear el lote y al final de cada corrida.
 | ✅ OK | autoridad coincide plenamente | sí, intacta |
 | ⚠️ WARN | verificado; diferencias menores ya reparadas | sí, reconstruida (campos+clave de autoridad) |
 | 🔎 HALLADO | DOI hallado por nombre y verificado | sí, reconstruida (+DOI) |
-| ❌ MISMATCH | contradice a la autoridad | solo si sim ≥0.90 o Bonsai "mismo" |
+| ❌ MISMATCH | contradice a la autoridad | solo si sim ≥0.90 o el LLM dice "mismo" |
 | ⛔ BROKEN | el DOI no resuelve en ninguna fuente | no |
 | ➖ SIN_DOI | sin DOI propio | según resultado de fase B |
 | 🔁 DUPLICADO | mismo DOI que otra | no (sobra) |
@@ -201,6 +205,18 @@ Corre al crear el lote y al final de cada corrida.
    distinto — el nombre manda, no el DOI.
 4. **Reintentos por consulta**: 2 reintentos con backoff en el cliente
    headless antes de declarar ERROR.
+5. **LLM**: un reintento ante 429/5xx del proveedor esperando
+   `Retry-After` (máx. 30 s); 401/400 no se reintentan. Si igual falla, la
+   referencia sigue por la vía determinista (sin veredicto) y queda la
+   nota en el log del lote.
+6. **Lote interrumpido por reinicio** (2026-12-02): la corrida vive en el
+   proceso de la web (o del comando `validar`) y muere con él. Cada corrida
+   deja un latido en disco (`media/reportes/<id>/.en_curso`, refrescado
+   cada 10 s); un lote `en_curso` sin latido reciente (más de 90 s) pasa a
+   **Interrumpido**: la portada y el lote lo muestran, «Reanudar» retoma
+   solo lo pendiente (RATE_LIMIT/ERROR/MANUAL/MISMATCH y las PENDIENTE) y
+   al terminar genera informe y `corregido.bib`. Un doble arranque del
+   mismo lote se ignora.
 
 ---
 
@@ -227,7 +243,7 @@ SIN_DOI sin candidatos.
 1. **Resumen** (conteos por estado): salud general del lote.
 2. **DOI hallados**: cada propuesta fue verificada; spot-check de 2-3
    abriendo `https://doi.org/<doi>`.
-3. **Aceptadas con ayuda de Bonsai**: las de mayor riesgo residual —
+3. **Aceptadas con ayuda del LLM**: las de mayor riesgo residual —
    leer el motivo del veredicto una por una.
 4. **Claves reemplazadas**: `vieja → nueva` — actualizar los `\cite{}`
    del paper; la clave cambiada ES la señal de re-lectura.
@@ -250,6 +266,8 @@ python coordinador.py            # o docker compose up -d --build
 # CLI: docker compose exec web python manage.py validar --bib /app/sample/muestra.bib
 ```
 Al terminar: descargar informe + corregido.bib; auditar según §7.
+El LLM que adjudica se elige en **Ajustes → Modelo LLM** (o en el `.env`);
+el log del lote anota qué modelo lo corrió.
 
 ### 8.2 Reprocesar (rate limit, errores, difíciles)
 Web → botón *Reprocesar* · CLI: `--lote <id> --reprocesar`.
@@ -270,10 +288,18 @@ informe por qué (libro sin DOI). Futuro (F2-4): lista blanca por clave.
 
 ### 8.5 Actualizar el sistema
 ```bash
-git pull && docker compose up -d --build   # o python coordinador.py
+git pull && docker compose up -d --build            # todo-en-uno (Bonsai local)
+git pull && docker compose up -d --build web        # LLM externo: solo la web
+# o python coordinador.py, que elige solo según el .env
 ```
 Tras cada actualización de lógica de comparación, **Reprocesar** los
 lotes existentes (el reprocesado re-verifica con las reglas vigentes).
+
+**Antes de reconstruir o reiniciar la web, confirma que no hay lotes en
+curso**: la corrida muere con el proceso. Si igual quedó alguno
+«Interrumpido», pulsa **Reanudar** en el lote (no repite lo verificado).
+Cambiar el LLM en Ajustes no reinicia nada; cambiar el `.env` sí exige
+reconstruir.
 
 ---
 
@@ -281,7 +307,7 @@ lotes existentes (el reprocesado re-verifica con las reglas vigentes).
 
 | ID | Riesgo | Prob. | Impacto | Mitigación actual | Pendiente |
 |---|---|---|---|---|---|
-| R1 | Bonsai acepta un falso ("mismo" erróneo) | media | alto | guardia de solapamiento + evidencia pre-calculada + auditoría del informe | F2-1 doble confirmación |
+| R1 | El LLM acepta un falso ("mismo" erróneo) | media | alto | guardia de solapamiento + evidencia pre-calculada + auditoría del informe | F2-1 doble confirmación |
 | R2 | Títulos casi idénticos de obras distintas (Part I/II, erratas) | baja | alto | umbral 0.90 + autores + año | F2-2 rechazar tipos Erratum/Corrigendum |
 | R3 | Preprint vs versión publicada (DOIs distintos) | media | medio | — | F2-3 preferir editorial sobre arXiv |
 | R4 | Metadatos erróneos en la propia fuente | baja | medio | — | F3-1 segunda fuente (OpenAlex) |
@@ -327,11 +353,18 @@ lotes existentes (el reprocesado re-verifica con las reglas vigentes).
 
 ### Fase 4 — métricas ✅ IMPLEMENTADA 2026-10-06
 - **F4-1 Panel de calidad por lote ✅**: el informe incluye "Calidad del
-  lote": % verificado pleno, DOI hallados, aceptaciones Bonsai (con y sin
+  lote": % verificado pleno, DOI hallados, aceptaciones del LLM (con y sin
   doble confirmación) y excepciones sin doble confirmación.
 - **F4-2 Export JSON de evidencia ✅**: `lote/<id>/evidencia.json` — por
-  referencia: estado, DOI, similitud, veredicto Bonsai completo, detalle
+  referencia: estado, DOI, similitud, veredicto del LLM completo, detalle
   y timestamp; para auditoría externa.
+
+### Fase 5 — LLM configurable ✅ IMPLEMENTADA 2026-12-02
+- **F5-1 Modelo LLM en caliente ✅**: el LLM que adjudica se elige en
+  Ajustes (proveedor, clave API, modelo, activo) o en el `.env`, sin
+  rebuild ni reinicio; cualquier API OpenAI-compatible. Ninguna regla de
+  decisión cambia. Detalle, privacidad y riesgos en
+  [`LLM-CONFIGURABLE.md`](LLM-CONFIGURABLE.md).
 
 ---
 
@@ -363,3 +396,5 @@ lotes existentes (el reprocesado re-verifica con las reglas vigentes).
 | 2026-10-06 | F2: erratas/correcciones/retracciones jamás se aceptan como el trabajo citado |
 | 2026-10-06 | F2: preferencia editorial sobre arXiv; lista blanca CLAVES_PROTEGIDAS |
 | 2026-10-06 | F3/F4: golden tests (17 casos), métricas por lote y evidencia.json |
+| 2026-12-02 | El LLM que adjudica es configurable en caliente (Ajustes → Modelo LLM): cualquier proveedor OpenAI-compatible, con clave API opcional solo para nube; el prompt, los umbrales y las reglas R1–R18 no cambian |
+| 2026-12-02 | Un lote `en_curso` cuya corrida murió con el proceso pasa a «Interrumpido» (latido en disco) y se reanuda sin repetir lo ya verificado; las descargas pendientes vuelven a la página del lote con aviso en vez de un 404 |

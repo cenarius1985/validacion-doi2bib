@@ -8,3 +8,6 @@ db.sqlite3
 _export_*.txt
 _*.bib
 _err.html
+
+# Artefactos del MCP de Playwright (snapshots/consola en la raíz del proyecto)
+.playwright-mcp/

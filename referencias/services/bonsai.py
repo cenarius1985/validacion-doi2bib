@@ -1,42 +1,42 @@
 # -*- coding: utf-8 -*-
-"""Cliente del LLM local Bonsai (Ternary Bonsai 8B, API OpenAI-compatible).
+"""Cliente del LLM que adjudica los casos dudosos (API OpenAI-compatible).
 
-Servicio existente en el compose `ollamaLocal` del host, puerto 4687
-(README verificado 2026-10-02): POST /v1/chat/completions, modelo
-`ternary-bonsai-8b`, sin API key.
+El proveedor se configura en caliente desde Ajustes (services/llm.py): el
+Bonsai local del stack por defecto, o una nube con clave — p. ej. GLM de
+Z.ai en el endpoint coding del plan. El nombre del módulo es histórico: el
+primer modelo fue el Bonsai local (Ternary Bonsai 8B).
 
-REGLA ANTI-INVENCION: Bonsai SOLO clasifica y rankea con la información que
+REGLA ANTI-INVENCION: el LLM SOLO clasifica y rankea con la información que
 se le entrega. Nunca se le pide (ni se le acepta) metadata generada; todo
 DOI que el sistema acepta fue verificado antes en doi2bib.org.
 """
 import json
+import logging
 import re
 
 import requests
 from django.conf import settings
 
+from . import llm
+
+log = logging.getLogger("referencias.bonsai")
+
 
 def _post_chat(system, user, timeout=None, max_tokens=None):
+    """Un turno system+user con la configuración vigente (Ajustes o .env).
+
+    Cualquier fallo devuelve None y el llamante sigue por el camino
+    determinista: fail-soft es el contrato (R15).
+    """
+    cfg = llm.config()
+    if not cfg["enabled"]:
+        return None
     try:
-        r = requests.post(
-            settings.BONSAI_BASE_URL.rstrip("/") + "/chat/completions",
-            json={
-                "model": settings.BONSAI_MODEL,
-                "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": user},
-                ],
-                "temperature": 0.2,
-                # El análisis paso a paso de adjudicar_borde consume tokens
-                # antes del JSON: 500 se quedaba corto y cortaba la respuesta.
-                "max_tokens": max_tokens or 500,
-                "stream": False,
-            },
-            timeout=timeout or settings.BONSAI_TIMEOUT,
-        )
-        r.raise_for_status()
-        return r.json()["choices"][0]["message"]["content"]
-    except Exception:  # noqa: BLE001
+        return llm.chat(cfg, system, user,
+                        timeout=timeout or settings.BONSAI_TIMEOUT,
+                        max_tokens=max_tokens or 500)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("LLM sin respuesta (%s); sigo determinista", exc)
         return None
 
 
@@ -63,10 +63,16 @@ def _json_de_respuesta(texto):
 
 
 def disponible():
-    """Ping liviano a /models para saber si Bonsai está arriba."""
+    """Ping a /models con la configuración vigente para saber si el LLM
+    responde (con su clave, si el proveedor la pide). False —sin tocar la
+    red— si está apagado en Ajustes o en el .env."""
+    cfg = llm.config()
+    if not cfg["enabled"]:
+        return False
     try:
-        r = requests.get(settings.BONSAI_BASE_URL.rstrip("/") + "/models",
-                         timeout=4)
+        r = requests.get(cfg["base_url"] + "/models",
+                         headers=llm.cabeceras(cfg.get("api_key")),
+                         timeout=llm.TIMEOUT_SONDA)
         return r.status_code == 200
     except Exception:  # noqa: BLE001
         return False
@@ -123,8 +129,9 @@ def adjudicar_borde(ref, bibtex_doi2bib, similitud, diferencias):
     solo reclasifica; todo DOI aceptado ya resolvió en doi2bib.org.
 
     La evidencia (autores comunes, diferencia de años) se pre-calcula aquí
-    de forma determinista: el modelo pequeño acierta mucho más clasificando
-    diferencias ya enumeradas que parseando BibTeX crudo.
+    de forma determinista: el modelo acierta mucho más clasificando
+    diferencias ya enumeradas que parseando BibTeX crudo (con el Bonsai 8B
+    local fue la diferencia entre falsos aceptados y verdictos fiables).
     """
     from . import bib as _bib
     ap_loc = _bib.apellidos(ref.get("autor", ""))

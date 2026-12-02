@@ -1,6 +1,6 @@
 # Reglas de Negocio — Validador DOI2BIB
 
-**Última actualización:** 2026-10-06
+**Última actualización:** 2026-12-02
 Todas las reglas vigentes del validador, con su motivación y dónde están
 implementadas. Cambiar cualquiera de estas reglas requiere: (1) editar el
 código indicado, (2) actualizar este documento con fecha, (3) agregar o
@@ -41,7 +41,7 @@ post-reemplazo se desambiguan con sufijo `b`/`c`. El `.bib` original
 
 Aceptación plena sin LLM exige: **título ≥0.90** (`parecido_titulo`,
 tolerante a subtítulos) **+ intersección de apellidos** (si ambos lados
-listan autores) **+ año igual**. Esta puerta corre siempre primero; Bonsai
+listan autores) **+ año igual**. Esta puerta corre siempre primero; el LLM
 solo participa si falla por poco.
 *Implementación:* `bib.coincide_busqueda` (`SIM_ACEPTA = 0.90`).
 
@@ -61,7 +61,7 @@ solo participa si falla por poco.
 
 ## R5 — Guardia de solapamiento de palabras
 
-Antes de dejar pasar un caso a Bonsai, los títulos deben contenerse en
+Antes de dejar pasar un caso al LLM, los títulos deben contenerse en
 palabras: lado corto ≥0.60 y lado largo ≥0.55 (`SOLAPA_CORTO/LARGO`); o
 ambos lados ≥0.80 (`SOLAPA_FUERTE`) con sim ≥0.45 (`SIM_SOLAPA_MIN`) para
 palabras intercaladas/reordenadas. Además, un "Book Review" del trabajo
@@ -71,8 +71,13 @@ capítulo "Osteoporosis" de link2009, Lu2023 (parte de libro), el
 adversario "Magnetic resonance imaging".
 *Implementación:* `bib.solapamiento_palabras`, `_titulos_compatibles`.
 
-## R6 — Bonsai: solo clasifica, con evidencia pre-calculada
+## R6 — El LLM solo clasifica, con evidencia pre-calculada
 
+- **Quién es el LLM**: cualquiera con API OpenAI-compatible, elegido en
+  Ajustes o en el `.env` (desde 2026-12-02; el Bonsai local sigue siendo
+  el valor por defecto del repositorio, y el mismo prompt corre igual
+  con GLM, DeepSeek, OpenAI…). La regla no depende del modelo: cambiarlo
+  no toca ninguna decisión, solo quién opina en los casos dudosos.
 - **Cuándo se consulta**: caso "cercano" (título ≥0.60, autores sin
   contradicción total, año ±1, guardia R5 superada) — para aceptar; o
   MISMATCH dudoso — para reclasificar. También rankea candidatos.
@@ -82,10 +87,12 @@ adversario "Magnetic resonance imaging".
   evidencia clara de otro trabajo en el título".
 - **Veredictos**: `mismo` (acepta y repara), `distinto` (queda
   MISMATCH), `indeciso` (no cambia nada).
-- **Límites**: temperatura 0.5, thinking off, respuesta JSON estricta,
-  concurrencia 4 (`BONSAI_CONCURRENCIA`). Si el LLM está caído, todo el
-  flujo funciona igual (degradación elegante).
-*Implementación:* `bonsai.adjudicar_borde`, `bonsai.rankear_candidatos`.
+- **Límites**: temperatura 0.2, razonamiento apagado donde el proveedor
+  lo permite (`thinking` desactivado en GLM/Z.ai), respuesta JSON
+  estricta, concurrencia 4 (`BONSAI_CONCURRENCIA`). Si el LLM está
+  apagado o caído, todo el flujo funciona igual (degradación elegante).
+*Implementación:* `bonsai.adjudicar_borde`, `bonsai.rankear_candidatos`,
+config y cliente en `llm.chat`/`llm.config`.
 
 ## R7 — Doble confirmación independiente (F2-1)
 
@@ -116,7 +123,7 @@ editorial gana con igual título.
 ## R10 — Fase B: búsqueda por nombre con verificación
 
 Candidatos de Google→DuckDuckGo→Bing + Crossref (máx. 12 guardados),
-rankeados por Bonsai, verificados uno a uno en la cascada (hasta
+rankeados por el LLM, verificados uno a uno en la cascada (hasta
 `CANDIDATOS_A_VERIFICAR`=4; en el cierre 8). El DOI propio de una
 MISMATCH **no** se verifica contra sí mismo (no resuelve nada); en BROKEN
 sí se reintenta primero. El aceptado → 🔎 HALLADO; el resto 🖐️ MANUAL.
@@ -159,15 +166,26 @@ corrida.
 - **Cierre**: segunda oportunidad con búsqueda fresca y el doble de
   candidatos.
 - **Cliente headless**: 2 reintentos con backoff por consulta.
+- **Interrumpido** (2026-12-02): si el proceso que corría el lote se
+  reinicia, el lote no queda trabado en «en curso»: pasa a
+  **Interrumpido** y «Reanudar» retoma solo lo pendiente (lo verificado
+  OK/WARN/HALLADO no se repite); al terminar genera informe y
+  `corregido.bib`.
 *Implementación:* `doi2bib.py`, `pipeline.preparar_reproceso`,
-`_reintentar_por_nombre`.
+`_reintentar_por_nombre`; latido y reanudación en `pipeline.corriendo`,
+`pipeline.interrumpido` y `ejecutar_lote`.
 
 ## R15 — Degradación elegante
 
-Sin Bonsai (caído o sin modelo) todo funciona: los veredictos LLM quedan
-vacíos y las decisiones son 100% deterministas. Sin motor de búsqueda web
-queda Crossref. Sin ninguna fuente para un DOI → BROKEN honesto.
-*Implementación:* `bonsai.disponible`, `buscador.buscar_en_web`.
+Sin LLM (apagado en Ajustes o en el `.env`, caído, sin modelo o con la
+clave rechazada) todo funciona: los veredictos LLM quedan vacíos y las
+decisiones son 100% deterministas. Apagado ni se sondea; ante 429/5xx del
+proveedor se reintenta una vez esperando `Retry-After`, y un fallo queda
+en el log del lote ("LLM sin respuesta; sigo determinista"). Sin motor de
+búsqueda web queda Crossref. Sin ninguna fuente para un DOI → BROKEN
+honesto.
+*Implementación:* `llm.config`, `bonsai.disponible`, `bonsai._post_chat`,
+`llm._completar`, `buscador.buscar_en_web`.
 
 ## R16 — Cortesía con doi2bib.org
 
@@ -179,8 +197,10 @@ pestañas y pausa colectiva ante 429. Números configurable
 ## R17 — Trazabilidad y reportes
 
 Cada referencia guarda su cuerpo original, el BibTeX de la autoridad,
-candidatos con fuente, veredicto Bonsai (con doble confirmación),
-similitud y timestamp. Salidas por lote: `doi_check_report.md` (decisiones
+candidatos con fuente, veredicto del LLM (campo `veredicto_bonsai`, nombre
+histórico; con doble confirmación), similitud y timestamp. El log del lote
+anota qué modelo lo corrió y desde dónde salió la configuración (Ajustes o
+`.env`). Salidas por lote: `doi_check_report.md` (decisiones
 ordenadas para auditoría + métricas F4-1 + salud de buscadores F3-3),
 `corregido.bib` (propuesta reparada) y `evidencia.json` (F4-2, evidencia
 completa por referencia).
@@ -190,6 +210,12 @@ completa por referencia).
 ## R18 — Ámbito local
 
 La app es de uso local (DEBUG y ALLOWED_HOSTS abiertos por comodidad):
-no exponer a internet sin endurecer. Sin cuentas, sin telemetría, sin
-claves de API.
-*Implementación:* `config/settings.py`.
+no exponer a internet sin endurecer. Sin cuentas ni telemetría. La clave
+API del LLM es **opcional** (desde 2026-12-02): solo hace falta con un
+proveedor de nube, vive en el `.env` o en `data/llm_settings.json` —ninguno
+de los dos se versiona— y la web jamás la devuelve. Con el LLM local nada
+sale de la red salvo las consultas bibliográficas; con uno de nube, el
+proveedor recibe títulos, autores, años y DOIs candidatos de los casos
+dudosos (nunca el `.bib` completo).
+*Implementación:* `config/settings.py`, `services/llm.publica` (sustituye
+la clave por `has_api_key`), `views.llm_guardar` (campo sensible).

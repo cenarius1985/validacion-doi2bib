@@ -2,6 +2,13 @@
 # Pensado para compartir: `docker compose up -d --build` y listo, sin
 # depender del compose `ollamaLocal` del host ni de host.docker.internal.
 #
+# LLM EXTERNO en vez del Bonsai local (una nube OpenAI-compatible con clave
+# — p. ej. Z.ai GLM en el endpoint coding del plan — u otro servidor del
+# host): define en el .env BONSAI_BASE_URL, BONSAI_MODEL y LLM_API_KEY, y
+# levanta SOLO la web (no baja el modelo de 2 GB):
+#   docker compose up -d --build web
+# El proveedor también se cambia en caliente desde la web: Ajustes.
+#
 # El modelo (Ternary-Bonsai-8B-PQ2_0.gguf, ~2 GB) se descarga UNA sola vez
 # de HuggingFace al volumen `bonsai_models` y persiste entre reinicios.
 # CPU-only por diseño (-ngl 0): corre en cualquier máquina con Docker.
@@ -20,10 +27,16 @@ services:
       # WEB_PORT para evitar colisión si el 8090 está ocupado.
       - "${WEB_PORT:-8090}:8000"
     environment:
-      # Bonsai INTERNO: el servicio `bonsai` de este mismo compose.
-      # (Override: si prefieres tu Bonsai externo, exporta BONSAI_BASE_URL.)
+      # LLM por defecto: el servicio `bonsai` de este mismo compose. Para uno
+      # EXTERNO (Bonsai del host, Ollama, o una nube OpenAI-compatible como
+      # Z.ai GLM) define BONSAI_BASE_URL / BONSAI_MODEL (+ LLM_API_KEY) en el
+      # .env. Ajustes, en la web, los cambia en caliente sin tocar esto.
       - BONSAI_BASE_URL=${BONSAI_BASE_URL:-http://bonsai:8080/v1}
       - BONSAI_MODEL=${BONSAI_MODEL:-ternary-bonsai-8b}
+      # Clave del proveedor en la nube; vacía = sin auth (Bonsai/Ollama locales).
+      - BONSAI_API_KEY=${LLM_API_KEY:-}
+      # false = modo determinista puro: ni se sondea ni se llama al LLM.
+      - BONSAI_ENABLED=${BONSAI_ENABLED:-true}
       - BONSAI_TIMEOUT=${BONSAI_TIMEOUT:-180}
       - BONSAI_CONCURRENCIA=${BONSAI_CONCURRENCIA:-4}
       # Pestañas doi2bib en paralelo y cortesía con el servicio.
@@ -40,11 +53,9 @@ services:
       - media:/app/media
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    depends_on:
-      # El validador degrada elegante si Bonsai cae; started (no healthy)
-      # para no bloquear el arranque durante la primera descarga (~2 GB).
-      bonsai:
-        condition: service_started
+    # Sin depends_on de `bonsai` a propósito: así `docker compose up -d web`
+    # levanta solo la web cuando el LLM es externo. El validador degrada
+    # elegante si Bonsai aún carga o cae (nunca esperó a que estuviera listo).
 
   # ---------------------------------------------------------- LLM Bonsai
   # Fork PrismML de llama.cpp (el estándar no ejecuta GGUF ternarios).
